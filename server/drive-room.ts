@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Room, ServerError, type Client } from '@colyseus/core';
-import { createPhysics, createPhysicsWorld, emptyControls, controlKeys, type Controls, type Gearing } from '../src/game/physics';
+import { createPhysics, createPhysicsWorld, emptyControls, controlKeys, worldBoundary, type Controls, type Gearing } from '../src/game/physics';
 import { isTestLocation, isVehicleId, MAX_PLAYERS, NETWORK_VERSION, type InputCommand, type PlayerSnapshot, type RoomSnapshot, type TestLocation } from '../src/game/network-types';
 import type { VehicleId } from '../src/game/vehicles';
 import { isHornTone, type HornTone } from '../src/game/horn-audio';
@@ -194,7 +194,7 @@ export abstract class DriveRoom extends Room {
             continue;
           }
           const position = player.car.chassis.position;
-          if (!Number.isFinite(position.y) || position.y < -10 || Math.abs(position.x) > 240 || Math.abs(position.z) > 240) {
+          if (!Number.isFinite(position.y) || position.y < -10 || Math.abs(position.x) > worldBoundary || Math.abs(position.z) > worldBoundary) {
             if (this.tournament.snapshot().phase === 'race') {
               if (!this.recoverRace(player)) { this.tournament.disqualify(player.id); this.respawn(player, 'garage'); }
             } else this.respawn(player, 'garage');
@@ -326,15 +326,17 @@ export abstract class DriveRoom extends Room {
   private snapshot(sessionId?: string): RoomSnapshot {
     const players: PlayerSnapshot[] = [...this.players].map(([id, player]) => {
       const { chassis } = player.car;
+      const controlsEnabled = this.controlsEnabled(player);
+      const telemetry = player.car.getTelemetry();
       return {
         id, name: player.name, vehicleId: player.vehicleId, gearing: player.gearing, revision: player.revision,
         userId: player.identity.userId, color: player.identity.color, location: player.location,
-        physics: player.car.getState(), acknowledgedSeq: player.seq, controlsEnabled: this.controlsEnabled(player),
+        physics: player.car.getState(), acknowledgedSeq: player.seq, controlsEnabled,
         connected: !player.suspended, resumeUntil: player.suspended ? player.resumeUntil : undefined,
         horn: player.horn, hornTone: player.hornTone,
         body: { position: { ...chassis.position }, quaternion: { ...chassis.quaternion } },
         wheels: player.car.getWheelTransforms(false).map(wheel => ({ position: { ...wheel.position }, quaternion: { ...wheel.quaternion } })),
-        ...player.car.getTelemetry(),
+        ...telemetry, throttle: controlsEnabled && telemetry.throttle,
       };
     });
     const own = sessionId ? this.players.get(sessionId) : undefined;

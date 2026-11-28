@@ -1,7 +1,7 @@
 import type { ExpoWebGLRenderingContext } from 'expo-gl';
 import * as THREE from 'three';
 import { createJeep } from './jeep';
-import { Controls, createPhysics, emptyControls, type Gearing } from './physics';
+import { Controls, createPhysics, emptyControls, worldBoundary, type Gearing } from './physics';
 import { createOrbitCamera, smoothCameraYaw } from './orbit-camera';
 import { terrainHeightAt, terrainHeights, trail } from './terrain';
 import { vehicles, type VehicleId } from './vehicles';
@@ -49,7 +49,7 @@ export function createScene(gl: ExpoWebGLRenderingContext, initialVehicle: Vehic
   Object.assign(sun.shadow.camera, { left: -18, right: 18, top: 18, bottom: -18, near: 0.5, far: 70 });
   sun.shadow.bias = -0.001; sun.shadow.normalBias = 0.03;
   scene.add(sun, sun.target);
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(500, 500), new THREE.MeshStandardMaterial({ color: '#a6ae85', roughness: 1 }));
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(worldBoundary * 2 + 20, worldBoundary * 2 + 20), new THREE.MeshStandardMaterial({ color: '#a6ae85', roughness: 1 }));
   ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
   const pad = new THREE.Mesh(new THREE.PlaneGeometry(42, 42), new THREE.MeshStandardMaterial({ color: '#c1bb9e', roughness: 1 }));
   pad.rotation.x = -Math.PI / 2; pad.position.y = 0.008; pad.receiveShadow = true; scene.add(pad);
@@ -104,7 +104,7 @@ export function createScene(gl: ExpoWebGLRenderingContext, initialVehicle: Vehic
   const snapshots: { state: RoomSnapshot; time: number }[] = [];
   const remoteModels = new Map<string, { model: ReturnType<typeof createJeep>; vehicleId: VehicleId }>();
   const rotationA = new THREE.Quaternion(); const rotationB = new THREE.Quaternion();
-  let onlineTelemetry = { speed: 0, reverse: false };
+  let onlineTelemetry: Pick<PlayerSnapshot, 'speed' | 'longitudinalSpeed' | 'reverse' | 'throttle' | 'gear' | 'shiftGain'> = { speed: 0, reverse: false };
   const target = new THREE.Vector3();
   const offset = new THREE.Vector3();
   const desired = new THREE.Vector3();
@@ -121,7 +121,7 @@ export function createScene(gl: ExpoWebGLRenderingContext, initialVehicle: Vehic
   let disposed = false;
   const blockedControls = emptyControls();
   const noInputs: InputCommand[] = [];
-  const frameInfo = { speed: 0, reverse: false, challenge: challenge.status(), networkInputs: noInputs };
+  const frameInfo = { speed: 0, engineSpeed: 0, reverse: false, throttle: false, gear: undefined as number | undefined, shiftGain: undefined as number | undefined, challenge: challenge.status(), networkInputs: noInputs };
   function liftAboveTerrain(position: THREE.Vector3) {
     position.y = Math.max(position.y, (challengeScene ? challengeHeightAt(position.x, position.z) : terrainHeightAt(position.x, position.z)) + 1.2);
   }
@@ -197,7 +197,11 @@ export function createScene(gl: ExpoWebGLRenderingContext, initialVehicle: Vehic
             wheel.quaternion.set(t.quaternion.x, t.quaternion.y, t.quaternion.z, t.quaternion.w);
           });
           onlineTelemetry = predicted.telemetry;
-        } else { updateModel(jeep, from, to, alpha); onlineTelemetry = { speed: player.speed, reverse: player.reverse }; }
+        } else {
+          updateModel(jeep, from, to, alpha);
+          onlineTelemetry = { speed: player.speed, longitudinalSpeed: player.longitudinalSpeed, reverse: player.reverse, throttle: player.throttle, gear: player.gear, shiftGain: player.shiftGain };
+        }
+        if (player.controlsEnabled === false) onlineTelemetry.throttle = false;
       } else {
         let entry = remoteModels.get(player.id);
         if (entry && entry.vehicleId !== player.vehicleId) { removeModel(entry.model); remoteModels.delete(player.id); entry = undefined; }
@@ -270,6 +274,9 @@ export function createScene(gl: ExpoWebGLRenderingContext, initialVehicle: Vehic
     sun.position.copy(target).add(sunOffset); sun.target.position.copy(target);
     if (draw) { renderer.render(scene, camera); gl.endFrameEXP(); }
     frameInfo.speed = telemetry.speed; frameInfo.reverse = telemetry.reverse;
+    frameInfo.engineSpeed = Math.abs(telemetry.longitudinalSpeed ?? telemetry.speed);
+    frameInfo.gear = telemetry.gear; frameInfo.shiftGain = telemetry.shiftGain;
+    frameInfo.throttle = telemetry.throttle ?? (controls.brake ? telemetry.reverse : controls.throttle !== controls.reverse);
     frameInfo.challenge = level; frameInfo.networkInputs = networkInputs;
     return frameInfo;
   }

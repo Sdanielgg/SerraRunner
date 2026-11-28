@@ -108,11 +108,13 @@ async function run() {
     const start = { ...own().body.position };
     inputTimer = setInterval(() => first.send('input', { seq: ++seq, controls: { ...emptyControls(), throttle: true }, gearing: 'high', position: { x: 99999, y: 99999, z: 99999 } }), 40);
     await waitFor(() => own().speed > 18, 'server applies commands');
+    await waitFor(() => hornPeer.players.find(player => player.id === first.sessionId)?.throttle === true, 'the other client hears the loaded engine');
     assert(Math.hypot(own().body.position.x - start.x, own().body.position.z - start.z) > 0.5, 'Vehicle advances on every client');
     assert(Math.abs(own().body.position.x) < 100, 'Client cannot submit its own position');
     clearInterval(inputTimer); inputTimer = null;
     const stalePlayer = matchMaker.getLocalRoomById(first.roomId).players.get(first.sessionId);
     await waitFor(() => !stalePlayer.controls.throttle, 'input timeout releases a disconnected pedal', 2000);
+    await waitFor(() => hornPeer.players.find(player => player.id === first.sessionId)?.throttle === false, 'a released accelerator reaches the other client');
 
     const second = rooms[1];
     second.send('vehicle', { vehicleId: 'rally', location: 'trail' });

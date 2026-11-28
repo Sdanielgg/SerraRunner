@@ -364,8 +364,8 @@ export default function DrivingScene({ initialCar = 'jeep', course = 'garage', c
                 ? nearbyEngines(lastNetworkState.current.snapshot, lastNetworkState.current.sessionId) : [];
               updateSound({
                 active: focused.current && !garageVisible.current && !onlineMenuVisible.current && !challengeMenuVisible.current && onlineState.current.phase !== 'reconnecting',
-                voices: [{ id: 'self', vehicleId: selectedVehicle.current, speed: info.speed, gearing: gearingRef.current,
-                  accelerating: controls.throttle || controls.reverse, braking: controls.brake, distance: 0, own: true }, ...remote],
+                voices: [{ id: 'self', vehicleId: selectedVehicle.current, speed: info.engineSpeed, reverse: info.reverse, gearing: gearingRef.current,
+                  accelerating: info.throttle, braking: controls.brake && !info.throttle, distance: 0, own: true, gear: info.gear, shiftGain: info.shiftGain }, ...remote],
               });
             }
           }

@@ -11,14 +11,16 @@ import { economyRules, fuelRules } from './economy-config';
 import { enableEconomyCourse, disableEconomyCourse, economyHeightAt } from './economy-course';
 import type { StuntSample } from './stunts';
 import { baseUpgrades, upgradedParameters, validateUpgrades, type UpgradeLevels } from './upgrades';
+import { createEngineTransmission, engineParameters, type TransmissionState } from './engine-audio';
 
 export type Controls = { left: boolean; right: boolean; throttle: boolean; reverse: boolean; brake: boolean; flipForward?: boolean; flipBackward?: boolean };
 export const controlKeys: (keyof Controls)[] = ['left', 'right', 'throttle', 'reverse', 'brake', 'flipForward', 'flipBackward'];
 export const emptyControls = (): Controls => ({ left: false, right: false, throttle: false, reverse: false, brake: false });
 
 export type Gearing = 'low' | 'high';
+export const worldBoundary = 4000;
 type StateVector = { x: number; y: number; z: number };
-export type VehiclePhysicsState = { position: StateVector; quaternion: StateVector & { w: number }; velocity: StateVector; angularVelocity: StateVector; steering: number; competitionFuel?: number; competitionUpgrades?: UpgradeLevels; wheels: { rotation: number; deltaRotation: number; suspensionLength: number; steering: number; isInContact?: boolean }[] };
+export type VehiclePhysicsState = { position: StateVector; quaternion: StateVector & { w: number }; velocity: StateVector; angularVelocity: StateVector; steering: number; transmission?: TransmissionState; competitionFuel?: number; competitionUpgrades?: UpgradeLevels; wheels: { rotation: number; deltaRotation: number; suspensionLength: number; steering: number; isInContact?: boolean }[] };
 const terrainMaterial = new Material('terrain');
 const skidMaterial = new Material('chassis-skid');
 const tyreStopMaterial = new Material('tyre-bump-stop');
@@ -113,6 +115,11 @@ export function createPhysics(vehicleId: VehicleId = 'jeep', sharedWorld?: World
     chassis.addShape(tyreStop,
       new Vec3(x, -Math.max(0, spec.suspensionRest - spec.suspensionTravel), z * spec.lengthScale), axleRotation);
   }
+  // Update drive before the vehicle's own pre-step wheel simulation.
+  let updateDriveForce = () => {};
+  const updateDriveOnStep = () => { updateTransmission(); updateDriveForce(); };
+  let updateTransmission = () => {};
+  world.addEventListener('preStep', updateDriveOnStep);
   vehicle.addToWorld(world);
   // Sample wheel motion at physics ticks, then render it on the same timeline
   // as the interpolated chassis. Keep spin as an unwrapped angle.
@@ -164,6 +171,8 @@ export function createPhysics(vehicleId: VehicleId = 'jeep', sharedWorld?: World
     chassis.previousPosition.copy(chassis.position); chassis.interpolatedPosition.copy(chassis.position);
     chassis.previousQuaternion.copy(chassis.quaternion); chassis.interpolatedQuaternion.copy(chassis.quaternion);
     chassis.aabbNeedsUpdate = true; steering = 0;
+    transmission.reset();
+    Object.assign(driveState, { drive: 0, braking: false, opposing: false, gearing: 'high', fuelScale: 1 });
     if (!sharedWorld) world.accumulator = 0;
     vehicle.wheelInfos.forEach((wheel, i) => {
       wheel.rotation = 0; wheel.deltaRotation = 0;
@@ -177,16 +186,55 @@ export function createPhysics(vehicleId: VehicleId = 'jeep', sharedWorld?: World
     });
     chassis.wakeUp();
   }
-  reset();
-  const forward = new Vec3();
+  const forward = new Vec3(); const forwardAxis = new Vec3(0, 0, -1);
   const airTorque = new Vec3(); const localAngular = new Vec3();
+  const driveState = { drive: 0, braking: false, opposing: false, gearing: 'high' as Gearing, fuelScale: 1 };
+  const transmission = createEngineTransmission();
+  updateTransmission = () => {
+    chassis.quaternion.vmult(forwardAxis, forward);
+    const speed = chassis.velocity.dot(forward);
+    transmission.update({ id: '', vehicleId, speed: Math.abs(speed) * 3.6, gearing: driveState.gearing,
+      accelerating: driveState.drive > 0 && !driveState.braking && !driveState.opposing && driveState.fuelScale > 0,
+      braking: driveState.braking || driveState.opposing, reverse: speed < -0.3 || (driveState.drive < 0 && speed <= 0.8), distance: 0, own: true }, fixedTimeStep);
+  };
+  updateDriveForce = () => {
+    const { drive, braking, opposing, gearing, fuelScale } = driveState;
+    const range = spec[gearing];
+    chassis.quaternion.vmult(forwardAxis, forward);
+    const signedSpeed = chassis.velocity.dot(forward);
+    const limitFraction = drive > 0 ? Math.max(0, signedSpeed) / range.forwardLimit : Math.max(0, -signedSpeed) / range.reverseLimit;
+    const limitScale = Math.max(0, Math.min(1, (1.04 - limitFraction) / 0.04));
+    // High-range drive tapers with speed. Compensation for part of the chassis
+    // damping applies only under forward throttle, preserving coasting/Low.
+    const speedFraction = Math.min(1, Math.max(0, signedSpeed) / range.forwardLimit);
+    const maximumDrive = range.engineForce * 4 / spec.mass;
+    const terminalScale = Math.min(0.5, (0.073 * range.forwardLimit + 0.18) / maximumDrive);
+    const speedScale = gearing === 'high' && drive > 0 ? 0.5 - (0.5 - terminalScale) * speedFraction : 1;
+    // Approximate the traction shared by cornering and acceleration.
+    const steeringLimit = spec.steering / (1 + chassis.velocity.length() * 0.035);
+    const turn = Math.min(1, Math.abs(steering) / steeringLimit);
+    const turnScale = vehicle.wheelInfos.some(wheel => wheel.isInContact)
+      ? 1 - 0.35 * turn * turn * Math.min(1, Math.abs(signedSpeed) / 6) : 1;
+    const engineForce = competitionFuel !== null ? gearing === 'low' ? tuning.lowForce : tuning.highForce : range.engineForce;
+    const dampingCompensation = gearing === 'high' && drive > 0 ? spec.mass * 0.09 * Math.max(0, signedSpeed) / 4 : 0;
+    const revs = engineParameters({ id: '', vehicleId, speed: Math.max(0, signedSpeed) * 3.6, gearing,
+      accelerating: drive > 0, braking, distance: 0, own: true }, transmission.gear).revs;
+    // A broad, forgiving torque curve retains the arcade handling while making
+    // each ratio affect the pull. The range-specific force keeps vehicle tuning.
+    const torqueScale = drive > 0 ? 0.96 + 0.08 * Math.sin(Math.PI * revs) : 1;
+    for (let i = 0; i < 4; i++) {
+      const shiftScale = drive > 0 ? 0.65 + 0.35 * transmission.gain : 1;
+      vehicle.applyEngineForce(braking || opposing ? 0 : drive * (engineForce * speedScale * torqueScale + dampingCompensation) * fuelScale * turnScale * limitScale * shiftScale, i);
+    }
+  };
+  reset();
   function bodyContact() { return world.contacts.some(c => c.bi === chassis || c.bj === chassis); }
   const aeroUp = new Vec3(); const aeroForce = new Vec3();
   const applyAerodynamics = () => {
     if (!spec.downforceCoefficient || !vehicle.wheelInfos.some(wheel => wheel.isInContact)) return;
     chassis.quaternion.vmult(upAxis, aeroUp);
     if (aeroUp.y < 0.5) return;
-    chassis.quaternion.vmult(new Vec3(0, 0, -1), forward);
+    chassis.quaternion.vmult(forwardAxis, forward);
     const speed = Math.abs(chassis.velocity.dot(forward));
     aeroUp.scale(-Math.min(spec.mass * 9.81 * 0.65, speed * speed * spec.downforceCoefficient), aeroForce);
     chassis.applyForce(aeroForce);
@@ -195,8 +243,7 @@ export function createPhysics(vehicleId: VehicleId = 'jeep', sharedWorld?: World
   // of the render frame rate. Airborne or overturned cars receive no downforce.
   if (spec.downforceCoefficient) world.addEventListener('preStep', applyAerodynamics);
   function applyControls(dt: number, input: Controls, gearing: Gearing = 'high') {
-    const range = spec[gearing];
-    chassis.quaternion.vmult(new Vec3(0, 0, -1), forward);
+    chassis.quaternion.vmult(forwardAxis, forward);
     const signedSpeed = chassis.velocity.dot(forward);
     const target = ((input.left ? 1 : 0) - (input.right ? 1 : 0)) * spec.steering / (1 + chassis.velocity.length() * 0.035);
     steering += (target - steering) * Math.min(1, dt * 8);
@@ -208,7 +255,6 @@ export function createPhysics(vehicleId: VehicleId = 'jeep', sharedWorld?: World
     if (input.brake) drive = signedSpeed > 0.8 ? 0 : -1;
     const braking = input.brake && signedSpeed > 0.8;
     const opposing = !input.brake && drive !== 0 && signedSpeed * drive < -0.6;
-    const limited = drive > 0 ? signedSpeed > range.forwardLimit : signedSpeed < -range.reverseLimit;
     let fuelScale = 1;
     if (competitionFuel !== null) {
       const use = drive && !input.brake ? fuelRules[vehicleId].litresPerSecond * dt : 0;
@@ -224,22 +270,28 @@ export function createPhysics(vehicleId: VehicleId = 'jeep', sharedWorld?: World
         chassis.quaternion.vmult(new Vec3(chassis.inertia.x * acceleration, 0, 0), airTorque); chassis.applyTorque(airTorque);
       }
     }
+    Object.assign(driveState, { drive, braking, opposing, gearing, fuelScale });
+    updateDriveForce();
     for (let i = 0; i < 4; i++) {
-      const engineForce = competitionFuel !== null ? gearing === 'low' ? tuning.lowForce : tuning.highForce : range.engineForce;
-      vehicle.applyEngineForce(braking || opposing || limited ? 0 : drive * engineForce * fuelScale, i);
       vehicle.setBrake((braking ? (spec.brakeForce ?? 25) : opposing ? 35 : 0) * spec.mass / 700, i);
     }
   }
   function getTelemetry() {
-    chassis.quaternion.vmult(new Vec3(0, 0, -1), forward);
-    return { speed: chassis.velocity.length() * 3.6, reverse: chassis.velocity.dot(forward) < -0.3 };
+    chassis.quaternion.vmult(forwardAxis, forward);
+    const longitudinal = chassis.velocity.dot(forward);
+    return {
+      speed: chassis.velocity.length() * 3.6, longitudinalSpeed: longitudinal * 3.6,
+      reverse: longitudinal < -0.3 || (driveState.drive < 0 && longitudinal <= 0.8),
+      throttle: driveState.drive !== 0 && !driveState.braking && !driveState.opposing && driveState.fuelScale > 0,
+      gear: transmission.gear, shiftGain: transmission.gain,
+    };
   }
   function step(dt: number, input: Controls, gearing: Gearing = 'high') {
     applyControls(dt, input, gearing);
     world.step(fixedTimeStep, Math.min(dt, 0.05), 4);
     // Cannon's small-angle interpolation can leave a slightly non-unit rotation.
     chassis.interpolatedQuaternion.normalize();
-    if (chassis.position.y < -10 || Math.abs(chassis.position.x) > 240 || Math.abs(chassis.position.z) > 240) reset();
+    if (chassis.position.y < -10 || Math.abs(chassis.position.x) > worldBoundary || Math.abs(chassis.position.z) > worldBoundary) reset();
     return getTelemetry();
   }
   return {
@@ -256,11 +308,12 @@ export function createPhysics(vehicleId: VehicleId = 'jeep', sharedWorld?: World
         clearance: chassis.position.y - (competitionFuel !== null ? economyHeightAt(chassis.position.x, chassis.position.z) : 0) - spec.wheelRadius - spec.suspensionRest };
     },
     getState(): VehiclePhysicsState {
-      return { position: { ...chassis.position }, quaternion: { ...chassis.quaternion }, velocity: { ...chassis.velocity }, angularVelocity: { ...chassis.angularVelocity }, steering,
+      return { position: { ...chassis.position }, quaternion: { ...chassis.quaternion }, velocity: { ...chassis.velocity }, angularVelocity: { ...chassis.angularVelocity }, steering, transmission: transmission.getState(),
         ...(competitionFuel !== null ? { competitionFuel, competitionUpgrades: { ...competitionUpgrades } } : {}),
         wheels: vehicle.wheelInfos.map(w => ({ rotation: w.rotation, deltaRotation: w.deltaRotation, suspensionLength: w.suspensionLength, steering: w.steering, isInContact: w.isInContact })) };
     },
     restoreState(state: VehiclePhysicsState) {
+      if (state.transmission) transmission.restore(state.transmission); else transmission.reset();
       competitionUpgrades = state.competitionFuel !== undefined ? validateUpgrades(state.competitionUpgrades ?? baseUpgrades()) : baseUpgrades(); tuning = upgradedParameters(vehicleId, competitionUpgrades);
       if (state.competitionFuel !== undefined) { competitionFuel = Math.max(0, Math.min(tuning.capacity, state.competitionFuel)); enableEconomyCourse(world, terrainMaterial); }
       else { competitionFuel = null; if (!sharedWorld) disableEconomyCourse(world); }
@@ -286,6 +339,6 @@ export function createPhysics(vehicleId: VehicleId = 'jeep', sharedWorld?: World
     },
     startTrail() { reset(trailStart); },
     startRace(slot = 0) { reset(raceSpawn(slot)); },
-    dispose() { world.removeEventListener('postStep', recordWheels); world.removeEventListener('preStep', applyAerodynamics); vehicle.removeFromWorld(world); },
+    dispose() { world.removeEventListener('postStep', recordWheels); world.removeEventListener('preStep', applyAerodynamics); world.removeEventListener('preStep', updateDriveOnStep); vehicle.removeFromWorld(world); },
   };
 }

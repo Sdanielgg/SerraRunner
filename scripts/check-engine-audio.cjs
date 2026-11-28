@@ -13,7 +13,8 @@ function load(name) {
   mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, filename);
   return mod.exports;
 }
-const { createEngineMixer, engineParameters, nearbyEngines } = load('engine-audio');
+const { createEngineMixer, createEngineTransmission, engineParameters, automaticGear, nearbyEngines, loadEngineBank } = load('engine-audio');
+const { vehicles } = load('vehicles');
 const voices = [];
 for (let i = 0; i < 4; i++) voices.push({
   loop: false, shouldCorrectPitch: true, volume: 0, playing: false, isLoaded: true, rate: 1, source: 1,
@@ -21,8 +22,97 @@ for (let i = 0; i < 4; i++) voices.push({
   play() { this.playing = true; this.playCalls++; }, pause() { this.playing = false; },
   replace(source) { this.source = source; this.replaceCalls++; }, setPlaybackRate(rate) { this.rate = rate; this.rateCalls++; },
 });
-const mixer = createEngineMixer(voices, { jeep: 1, crawler: 2, rally: 3, gt3: 4 });
+const singleClips = { jeep: { coast: 1 }, crawler: { coast: 2 }, rally: { coast: 3 }, gt3: { coast: 4 } };
+const engineVolume = 0.26;
+const mixer = createEngineMixer(voices.map(coast => ({ coast })), singleClips, engineVolume);
 const idle = { id: 'self', vehicleId: 'jeep', speed: 0, gearing: 'high', accelerating: false, braking: false, distance: 0, own: true };
+const { createPhysics, emptyControls } = load('physics');
+const pedalCar = createPhysics('rally');
+pedalCar.reset({ x: 600, y: 2, z: 0, yaw: 0 });
+const touchBrake = { ...emptyControls(), brake: true };
+pedalCar.chassis.velocity.set(0, 0, -8);
+pedalCar.applyControls(1 / 60, touchBrake);
+assert.equal(pedalCar.getTelemetry().throttle, false, 'The mobile brake releases the exhaust when slowing down');
+pedalCar.chassis.velocity.setZero();
+pedalCar.applyControls(1 / 60, touchBrake);
+assert.equal(pedalCar.getTelemetry().throttle, true, 'The same mobile pedal loads the engine once it drives in reverse');
+pedalCar.applyControls(1 / 60, emptyControls());
+assert.equal(pedalCar.getTelemetry().throttle, false, 'Releasing the pedal reports a coasting engine');
+pedalCar.dispose();
+const shiftLimit = vehicles.jeep.high.forwardLimit * 3.6;
+for (const vehicleId of Object.keys(vehicles)) for (const gearing of ['low', 'high']) {
+  const car = createPhysics(vehicleId);
+  car.reset({ x: 600, y: 2, z: 0, yaw: 0 });
+  for (let i = 0; i < 90; i++) car.step(1 / 60, emptyControls(), gearing);
+  const gearbox = createEngineTransmission();
+  const forward = { ...emptyControls(), throttle: true };
+  const voice = { ...idle, vehicleId, gearing, accelerating: true };
+  const shifts = [];
+  let lastGear = 0;
+  for (let i = 0; i < 32 * 60; i++) {
+    const telemetry = car.step(1 / 60, forward, gearing);
+    const transmissionState = car.getState().transmission;
+    assert.equal(telemetry.gear, transmissionState.gear, 'Audio telemetry uses the physics gearbox');
+    assert(telemetry.shiftGain >= 0.4 && telemetry.shiftGain <= 1, 'Shift load stays within the simulated transmission envelope');
+    if (i % 3 !== 0) continue;
+    voice.speed = Math.abs(telemetry.longitudinalSpeed); voice.reverse = telemetry.reverse;
+    gearbox.update(voice, 0.05);
+    if (gearbox.gear !== lastGear) {
+      assert.equal(gearbox.gear, lastGear + 1);
+      assert(gearbox.shifting && engineParameters(voice, gearbox.gear).rate < engineParameters(voice, lastGear).rate);
+      shifts.push(i / 60); lastGear = gearbox.gear;
+    }
+  }
+  assert.equal(shifts.length, gearing === 'high' ? 3 : 1, vehicleId + ' has a finite set of forward gears in ' + gearing);
+  assert(shifts.every((time, i) => time - (shifts[i - 1] || 0) >= 0.75), 'Upshifts have a short cooldown to prevent gear hunting');
+  const terminalGear = gearbox.gear;
+  const restored = createPhysics(vehicleId);
+  restored.restoreState(car.getState());
+  assert.deepEqual(restored.getState().transmission, car.getState().transmission, 'Prediction restores the complete transmission state');
+  restored.dispose();
+  for (let tick = 0; tick < 2250; tick++) {
+    gearbox.update(voice, 0.04);
+    assert.equal(gearbox.gear, terminalGear); assert(!gearbox.shifting, 'Cruising cannot replay upshifts');
+  }
+  // Both reverse controls must choose R from rest, even before a wheel turns.
+  for (const pedal of ['reverse', 'brake']) {
+    car.reset({ x: 600, y: 1.5, z: 0, yaw: 0 });
+    const input = { ...emptyControls(), [pedal]: true };
+    for (let tick = 0; tick < 14 * 60; tick++) {
+      const telemetry = car.step(1 / 60, input, gearing);
+      const backing = { ...voice, speed: Math.abs(telemetry.longitudinalSpeed), reverse: telemetry.reverse };
+      gearbox.update(backing, 1 / 60);
+      assert.equal(gearbox.gear, -1); assert.equal(gearbox.gain, 1);
+      assert(engineParameters(backing, gearbox.gear).rate < 1, 'Reverse has its own uninterrupted pitch range');
+    }
+  }
+  car.dispose();
+}
+const cadence = createEngineTransmission();
+const slow = { ...idle, accelerating: true, speed: shiftLimit * 0.12 };
+for (let i = 0; i < 500; i++) cadence.update(slow, 0.04);
+assert.equal(cadence.gear, 0, 'Holding the throttle at low road speed cannot shift');
+const corrected = { ...slow, speed: shiftLimit * 0.95 };
+for (let i = 0; i < 500; i++) {
+  cadence.update(corrected, 0.04);
+  assert.equal(cadence.gear, 3); assert(!cadence.shifting, 'A network correction cannot queue later changes');
+}
+cadence.update({ ...slow, speed: 0, reverse: true }, 0.04);
+assert.equal(cadence.gear, -1);
+cadence.update({ ...slow, speed: 0 }, 0.04);
+assert.equal(cadence.gear, 0, 'A new forward launch starts in first');
+const nearBoundary = { ...slow, speed: shiftLimit * 0.451 };
+for (let i = 0; i < 200; i++) cadence.update(slow, 0.04);
+for (let i = 0; i < 100; i++) cadence.update({ ...nearBoundary, accelerating: false }, 0.04);
+assert.equal(cadence.gear, 0, 'Lifting the pedal never requests an upshift');
+for (let i = 0; i < 5; i++) cadence.update(nearBoundary, 0.04);
+assert(cadence.shifting);
+cadence.update({ ...nearBoundary, reverse: true }, 0.04);
+assert.equal(cadence.gear, -1); assert.equal(cadence.gain, 1, 'Selecting reverse cancels an ongoing forward shift');
+for (let i = 0; i < 90; i++) cadence.update({ ...slow, reverse: true }, 0.04);
+assert.equal(cadence.gear, -1);
+assert.equal(automaticGear({ ...slow, speed: shiftLimit * 0.449 }, 1), 1, 'Small speed changes around a boundary hold the gear');
+assert.equal(automaticGear({ ...slow, speed: shiftLimit * 0.26 }, 1), 0, 'A real slowdown allows a downshift');
 mixer.update({ active: true, voices: [idle] }); mixer.tick();
 assert.equal(voices[0].playing, false, 'Audio waits for a user gesture');
 mixer.unlock();
@@ -52,7 +142,7 @@ const nearby = engineParameters({ ...idle, distance: 5, own: false });
 const distant = engineParameters({ ...idle, distance: 40, own: false });
 assert(nearby.volume > distant.volume * 5, 'Remote engines attenuate with distance');
 assert.equal(engineParameters({ ...idle, distance: 61, own: false }).volume, 0);
-assert(engineParameters({ ...idle, speed: 20, gearing: 'low' }).rate > engineParameters({ ...idle, speed: 20, gearing: 'high' }).rate, 'Low gearing revs higher at the same road speed');
+assert(engineParameters({ ...idle, speed: 10, gearing: 'low' }, 0).rate > engineParameters({ ...idle, speed: 10, gearing: 'high' }, 0).rate, 'Low gearing revs higher at the same road speed in the same gear');
 const beforeMute = voices[0].volume;
 mixer.toggle();
 assert.equal(voices[0].volume, beforeMute, 'Mute begins without an immediate volume jump');
@@ -97,10 +187,10 @@ voices[0].isLoaded = false; mixer.update({ active: true, voices: [idle] }); mixe
 assert(!voices[0].playing, 'Unloaded assets do not start playback');
 mixer.dispose();
 const cachedPlayer = { ...voices[0], playing: false, playCalls: 0, replaceCalls: 0, isLoaded: true };
-const cachedMixer = createEngineMixer([cachedPlayer], null);
+const cachedMixer = createEngineMixer([{ coast: cachedPlayer }], null, engineVolume);
 cachedMixer.update({ active: true, voices: [idle] }); cachedMixer.unlock();
 assert.equal(cachedPlayer.replaceCalls, 0, 'Playback waits until sources finish caching');
-cachedMixer.setSources({ jeep: { uri: 'file:///engine-jeep.wav' }, crawler: 2, rally: 3, gt3: 4 }); cachedMixer.tick();
+cachedMixer.setSources({ ...singleClips, jeep: { coast: { uri: 'file:///engine-jeep.wav' } } }); cachedMixer.tick();
 assert.equal(cachedPlayer.source.uri, 'file:///engine-jeep.wav', 'Playback uses the cached local asset');
 assert(cachedPlayer.playing); cachedMixer.dispose();
 const snapshot = { players: [
@@ -108,7 +198,65 @@ const snapshot = { players: [
   ...[100, 10, 5].map((x, i) => ({ id: `p${i}`, vehicleId: 'jeep', speed: 8, gearing: 'high', body: { position: { x, y: 0, z: 0 } } })),
 ] };
 assert.deepEqual(nearbyEngines(snapshot, 'self').map(voice => voice.distance), [5, 10], 'Only nearby engines are mixed, closest first');
+snapshot.players[3].throttle = false;
+assert.deepEqual(nearbyEngines(snapshot, 'self').map(voice => voice.accelerating), [false, true], 'A moving remote car can coast; old snapshots still produce engine sound');
+
+const layeredClips = { ...singleClips, jeep: { coast: 1, power: 5 } };
+const freshPlayer = () => ({ ...voices[0], playing: false, volume: 0, playCalls: 0, replaceCalls: 0, isLoaded: true });
+const coast = freshPlayer(); const power = freshPlayer();
+const layeredMixer = createEngineMixer([{ coast, power }], layeredClips, engineVolume);
+function hold(voice, ticks) {
+  layeredMixer.update({ active: true, voices: [voice] });
+  for (let i = 0; i < ticks; i++) {
+    layeredMixer.tick();
+    assert(coast.volume >= 0 && power.volume >= 0, 'Both layers have valid gains during crossfades');
+    assert(coast.volume + power.volume <= engineVolume + 0.0001, 'All playback stays within the configured gain');
+  }
+}
+hold(idle, 1); layeredMixer.unlock(); hold(idle, 50);
+assert(coast.playing && power.volume < 0.0001, 'Idle uses the off-throttle recording');
+const opening = { ...idle, speed: shiftLimit * 0.44, accelerating: true };
+power.isLoaded = false; hold(opening, 5);
+assert(coast.volume > 0, 'The available recording plays while the other buffers');
+power.isLoaded = true; hold(opening, 150);
+assert(power.source === 5 && power.playing && coast.volume < 0.001);
+const fullPower = power.volume; const preShiftRate = power.rate; const startsBeforeShift = power.playCalls;
+const second = { ...opening, speed: shiftLimit * 0.46 };
+hold(second, 12);
+assert(power.volume < fullPower * 0.99 || power.rate < preShiftRate, 'A shift briefly reduces load or engine speed');
+hold(second, 25);
+assert(power.volume > fullPower * 0.80 && power.rate < preShiftRate * 0.90);
+assert.equal(power.playCalls, startsBeforeShift, 'Shifting keeps the same recording running');
+hold({ ...opening, braking: true }, 22);
+assert(power.volume < 0.001 && coast.playing && coast.volume > 0);
+for (let i = 0; i < 30; i++) hold({ ...opening, accelerating: i % 2 === 0 }, 1);
+hold(opening, 30); layeredMixer.release();
+for (let i = 0; i < 20; i++) layeredMixer.tick();
+assert(coast.playing && power.volume < 0.001);
+hold(opening, 20); layeredMixer.silence(); layeredMixer.tick(0.25);
+assert(!coast.playing && !power.playing && !coast.volume && !power.volume, 'Leaving the scene silences the engine');
+hold({ ...opening, vehicleId: 'crawler' }, 25);
+assert(coast.source === 2 && coast.volume > 0 && !power.playing, 'A one-file replacement never inherits the previous exhaust');
+layeredMixer.dispose();
+const sharedModules = { ...layeredClips, rally: { coast: 1, power: 5 } }; const loads = [];
+loadEngineBank(sharedModules, async id => { loads.push(id); return { uri: String(id) }; })
+  .then(bank => {
+    assert.deepEqual(loads.sort(), [1, 2, 4, 5]);
+    assert.equal(bank.jeep.power.uri, '5'); assert.equal(bank.crawler.power, undefined);
+  }).catch(error => { console.error(error); process.exitCode = 1; });
+
 for (const id of ['jeep', 'crawler', 'rally', 'gt3']) {
+  for (const mode of ['coast', 'power']) {
+    const recorded = fs.readFileSync(path.resolve(__dirname, `../assets/audio/${id}-${mode}.wav`));
+    assert.equal(recorded.toString('ascii', 8, 12), 'WAVE'); assert.equal(recorded.readUInt16LE(20), 1);
+    assert.equal(recorded.readUInt16LE(22), 1); assert.equal(recorded.readUInt16LE(34), 16);
+    assert.equal(recorded.readUInt32LE(24), 24000); assert.equal(recorded.readUInt32LE(40), recorded.length - 44);
+    assert(recorded.length > 24000 * 5 * 2, 'Recorded loops are long enough for uninterrupted native playback');
+    assert(Math.abs(recorded.readInt16LE(44) - recorded.readInt16LE(recorded.length - 2)) < 1000, 'The recorded loop wraps cleanly');
+    let sum = 0; let peak = 0;
+    for (let i = 44; i < recorded.length; i += 2) { const sample = recorded.readInt16LE(i) / 32768; sum += sample ** 2; peak = Math.max(peak, Math.abs(sample)); }
+    assert(Math.sqrt(sum / ((recorded.length - 44) / 2)) > 0.15 && peak < 0.97, 'The recording has audible level and headroom');
+  }
   const wav = fs.readFileSync(path.resolve(__dirname, `../assets/audio/engine-${id}.wav`));
   assert.equal(wav.toString('ascii', 0, 4), 'RIFF'); assert.equal(wav.toString('ascii', 8, 12), 'WAVE');
   assert.equal(wav.readUInt16LE(22), 1); assert.equal(wav.readUInt32LE(24), 22050); assert.equal(wav.readUInt16LE(34), 16);
@@ -125,6 +273,7 @@ console.log('Audio checks passed: gesture unlock, stable loop playback, rate dea
 const { createWebEnginePlayer } = load('web-engine-player');
 class AudioParameter {
   constructor(value = 0) { this.value = value; this.targets = []; }
+  cancelScheduledValues() {}
   cancelAndHoldAtTime() {}
   setValueAtTime(value) { this.value = value; }
   setTargetAtTime(value, time, timeConstant) { this.targets.push({ value, time, timeConstant }); }
@@ -139,7 +288,7 @@ const context = {
   },
 };
 const webPlayer = createWebEnginePlayer(context, new Map([['1', {}], ['2', {}], ['3', {}]]));
-const webMixer = createEngineMixer([webPlayer], { jeep: 1, crawler: 2, rally: 3, gt3: 4 });
+const webMixer = createEngineMixer([{ coast: webPlayer }], singleClips, engineVolume);
 webMixer.update({ active: true, voices: [{ ...idle, speed: 40, accelerating: true }] }); webMixer.unlock();
 for (let tick = 0; tick < 40; tick++) {
   context.currentTime += 0.08;

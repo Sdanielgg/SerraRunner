@@ -6,7 +6,7 @@ import type { VehicleId } from './vehicles';
 import type { HornTone } from './horn-audio';
 
 // Clients and servers must agree on the vehicle roster and circuit collisions.
-export const NETWORK_VERSION = 10;
+export const NETWORK_VERSION = 11;
 export const MAX_PLAYERS = 4;
 export const ROOM_NAME = 'serra_drive';
 export type TestLocation = 'garage' | 'trail' | 'race';
@@ -19,7 +19,7 @@ export type PlayerSnapshot = {
   userId?: string; color?: string;
   physics?: VehiclePhysicsState; acknowledgedSeq?: number; controlsEnabled?: boolean;
   connected?: boolean; resumeUntil?: number;
-  body: Pose; wheels: Pose[]; speed: number; reverse: boolean;
+  body: Pose; wheels: Pose[]; speed: number; longitudinalSpeed?: number; reverse: boolean; throttle?: boolean; gear?: number; shiftGain?: number;
   horn: boolean; hornTone: HornTone;
 };
 export type RoomSnapshot = { version: number; tick: number; players: PlayerSnapshot[]; tournament?: TournamentSnapshot; economy?: EconomySnapshot; garage?: GarageSnapshot; connection?: { epoch: number; resumed: boolean; windowSeconds: number } };

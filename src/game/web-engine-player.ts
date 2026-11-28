@@ -8,17 +8,17 @@ export function createWebEnginePlayer(context: AudioContext, buffers: Map<string
   let source: AudioBufferSourceNode | null = null;
   let buffer: AudioBuffer | null = null;
   let volume = 0; let rate = 0.8; let playing = false; let loop = true;
-  const retired = new Set<AudioBufferSourceNode>();
   function ramp(parameter: AudioParam, target: number, timeConstant: number) {
     const now = context.currentTime;
     if (typeof parameter.cancelAndHoldAtTime === 'function') parameter.cancelAndHoldAtTime(now);
     else { const current = parameter.value; parameter.cancelScheduledValues(now); parameter.setValueAtTime(current, now); }
     parameter.setTargetAtTime(target, now, timeConstant);
   }
-  function retire(node: AudioBufferSourceNode) {
-    retired.add(node);
-    node.onended = () => { node.disconnect(); retired.delete(node); };
-    node.stop(context.currentTime + 0.2);
+  function deactivate() {
+    if (source) { source.stop(); source.disconnect(); source = null; }
+    gain.gain.cancelScheduledValues(context.currentTime);
+    gain.gain.setValueAtTime(0, context.currentTime);
+    playing = false;
   }
   return {
     shouldCorrectPitch: false,
@@ -27,14 +27,13 @@ export function createWebEnginePlayer(context: AudioContext, buffers: Map<string
     get loop() { return loop; },
     set loop(value) { loop = value; if (source) source.loop = value; },
     get volume() { return volume; },
-    set volume(value) { volume = Math.max(0, Math.min(1, value)); if (playing) ramp(gain.gain, volume, options.gainRamp ?? 0.08); },
+    set volume(value) { volume = Math.max(0, Math.min(1, value)); if (playing) ramp(gain.gain, volume, options.gainRamp ?? (volume === 0 ? 0.008 : 0.022)); },
     setPlaybackRate(value) {
       rate = Math.max(0.5, Math.min(2, value));
-      if (source) ramp(source.playbackRate, rate, options.pitchRamp ?? 0.14);
+      if (source) ramp(source.playbackRate, rate, options.pitchRamp ?? 0.045);
     },
     replace(next: EngineSource) {
-      if (source) { retire(source); source = null; }
-      playing = false;
+      deactivate();
       buffer = buffers.get(typeof next === 'number' ? String(next) : next.uri) ?? null;
     },
     play() {
@@ -44,17 +43,13 @@ export function createWebEnginePlayer(context: AudioContext, buffers: Map<string
         source.playbackRate.setValueAtTime(rate, context.currentTime);
         source.connect(gain); source.start();
       }
-      playing = true; ramp(gain.gain, volume, options.gainRamp ?? 0.08);
+      playing = true; ramp(gain.gain, volume, options.gainRamp ?? 0.022);
     },
     pause() {
       // Keep the source phase intact while fading out; resuming never reloads it.
       playing = false; ramp(gain.gain, 0, 0.06);
     },
-    dispose() {
-      playing = false;
-      if (source) { source.stop(); source.disconnect(); source = null; }
-      for (const node of retired) { node.onended = null; node.stop(); node.disconnect(); }
-      retired.clear(); gain.disconnect();
-    },
+    deactivate,
+    dispose() { deactivate(); gain.disconnect(); },
   };
 }

@@ -69,13 +69,13 @@ Para verificar a exportação antes de publicar, usa `npm run web:build`: gera `
 
 Para substituir qualquer motor ou a buzina, coloca os teus ficheiros em `assets/audio/` e altera os caminhos em [`assets/audio/sounds.ts`](assets/audio/sounds.ts). O guia em [`assets/audio/README.md`](assets/audio/README.md) explica os formatos, os loops e como evitar sobrescrever os teus sons.
 
-Cada veículo tem um motor sintetizado diferente: o Crawler tem um som mais grave e o Rally mais agudo. A rotação e o volume acompanham a velocidade, aceleração, travagem e modo Low/High. No multiplayer, os motores dos outros jogadores ficam mais baixos à medida que se afastam e deixam de tocar a partir de 60 metros. Ao perder o foco, abrir menus ou silenciar o som, o volume desce com um fade antes de pausar; ao regressar, sobe gradualmente. O fade do misturador dura cerca de 250 ms e pode inverter o sentido sem reiniciar o motor. Os comandos são libertados ao perder o foco.
+Cada veículo toca uma gravação de motor de cada vez. O acelerador seleciona o som sob carga ou o som com o pedal solto. As mudanças dependem da velocidade ao longo do carro e exigem pelo menos 5,5 segundos a acelerar na relação atual. Há quatro mudanças para a frente em High, duas em Low e uma relação de marcha-atrás. Numa passagem, a mesma gravação baixa de tom e recupera à medida que o carro ganha velocidade. No multiplayer ouve-se quando outro condutor levanta o pé. O volume diminui com a distância até aos 60 metros. Ao abrir menus ou perder o foco, o som baixa gradualmente e os comandos são libertados.
 
-Os loops WAV são locais e originais, gerados por `scripts/generate-engine-audio.cjs`; não dependem de serviços de som externos. Cada loop tem 16 segundos e é guardado na cache do dispositivo antes de tocar, incluindo ao trocar de veículo. A reprodução mantém-se contínua nas transições do loop e evita reconfigurar a rotação com alterações mínimas. No multiplayer, cada leitor de áudio acompanha o mesmo carro, mesmo quando a ordem dos carros por distância muda. Para regenerar os sons: `npm run audio:generate`. A reprodução usa `expo-audio`, incluído no Expo Go compatível com o SDK 58, sem pedir acesso ao microfone. Depois de atualizar as dependências, reinicia o Expo com `npm start -- --clear`.
+As gravações seguem com o jogo. Podes ajustar o volume dos motores com `engineVolume` no [catálogo de sons](assets/audio/sounds.ts). Os créditos e as instruções para usar os teus ficheiros estão no [guia dos sons](assets/audio/README.md).
 
 No navegador, o som usa Web Audio com os ficheiros descodificados em memória. A rotação e o volume mudam por rampas no relógio do áudio, e o mesmo loop mantém a sua fase ao silenciar e retomar. Em iOS/Android, a reprodução usa `expo-audio` e os ficheiros em cache.
 
-A buzina usa um loop original de dois tons, em leitores separados dos motores. O som mantém-se enquanto o botão estiver premido e o tom muda conforme a duração do toque. No multiplayer, os outros jogadores ouvem o mesmo tom até 80 m, com volume reduzido pela distância. Ao perder o foco, abrir menus, desligar o som ou perder a ligação, a buzina deixa de tocar; o servidor também liberta comandos sem atualizações. `npm run audio:generate` regenera e sobrescreve os ficheiros originais dos motores e da buzina.
+A buzina usa um loop original de dois tons, em leitores separados dos motores. O som mantém-se enquanto o botão estiver premido e o tom muda conforme a duração do toque. No multiplayer, os outros jogadores ouvem o mesmo tom até 80 m, com volume reduzido pela distância. Ao perder o foco, abrir menus, desligar o som ou perder a ligação, a buzina deixa de tocar; o servidor também liberta comandos sem atualizações. `npm run audio:generate` regenera a buzina e os quatro motores sintetizados alternativos.
 
 ## Veículos
 
@@ -83,12 +83,12 @@ Abre **Veículos** (tecla V no computador) para comparar os modelos. **Testar na
 
 | Modelo | Altura ao solo aproximada | Máxima em High | Vantagens e limitações |
 | --- | --- | --- | --- |
-| Serra 4×4 | 54 cm | 83 km/h | Equilíbrio entre velocidade e capacidade no terreno. |
-| Rocha Crawler | 86 cm | 58 km/h | Rodas maiores e suspensão de maior curso; mais pesado e lento, exige cuidado nas inclinações laterais. |
-| Vale Rally | 32 cm | 122 km/h | Mais leve, baixo e rápido; raspa com mais facilidade e tem menos curso de suspensão nas lombas. |
-| Serra GT3 | 15 cm | 180 km/h | Coupé de circuito, pneus largos, suspensão curta e apoio aerodinâmico; raspa muito facilmente fora do asfalto. |
+| Serra 4×4 | 54 cm | 137 km/h | Equilíbrio entre velocidade e capacidade no terreno. |
+| Rocha Crawler | 86 cm | 94 km/h | Rodas maiores e suspensão de maior curso; mais pesado e lento, exige cuidado nas inclinações laterais. |
+| Vale Rally | 32 cm | 198 km/h | Mais leve, baixo e rápido; raspa com mais facilidade e tem menos curso de suspensão nas lombas. |
+| Serra GT3 | 15 cm | 270 km/h | Coupé de circuito, pneus largos, suspensão curta e apoio aerodinâmico; raspa muito facilmente fora do asfalto. |
 
-As alturas são estimadas em repouso, em plano. Cada modelo tem geometria, massa, dimensões de colisão, raio das rodas, aderência, suspensão e relações Low/High próprios. O Crawler tem bagageira de tejadilho, snorkel e proteções; o Rally tem carroçaria baixa, faixa clara e aileron. Os travões suaves adaptam a força à massa de cada veículo.
+As alturas são estimadas em repouso, em plano. As velocidades máximas exigem uma reta muito longa e aceleração contínua; virar reduz a aceleração. Cada modelo tem geometria, massa, dimensões de colisão, raio das rodas, aderência, suspensão e relações Low/High próprios. O Crawler tem bagageira de tejadilho, snorkel e proteções; o Rally tem carroçaria baixa, faixa clara e aileron. Os travões suaves adaptam a força à massa de cada veículo.
 
 O Serra GT3 é um modelo original inspirado nos coupés GT3: carroçaria contínua com guarda-lamas integrados, capô baixo, teto e vidros curvos, faróis LED ovais, entradas de ar, splitter, difusor e aileron com apoios de pescoço de cisne. Usa pneus slick e jantes de cinco raios duplos com porca central, pintura azul com faixa clara e número 7. Tem som de motor próprio, travões adaptados à velocidade e força aerodinâmica proporcional ao quadrado da velocidade, aplicada apenas com rodas em contacto e o carro direito. Seleciona-o em **Veículos → Serra GT3 → Circuito de corridas · HIGH**. O modelo também funciona online; publica o site e o servidor atualizados (protocolo 10, com as dimensões do GT3, buzinas sincronizadas e economia competitiva).
 

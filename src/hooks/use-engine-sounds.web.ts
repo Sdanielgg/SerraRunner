@@ -1,10 +1,9 @@
 import { Asset } from 'expo-asset';
 import { useCallback, useEffect, useRef } from 'react';
-import { createEngineMixer, ENGINE_TICK_MS, type EngineAudioFrame } from '@/game/engine-audio';
+import { createEngineMixer, ENGINE_TICK_MS, loadEngineBank, type EngineAudioFrame } from '@/game/engine-audio';
 import { createWebEnginePlayer } from '@/game/web-engine-player';
 import { sounds } from '../../assets/audio/sounds';
 
-const modules = sounds.engines;
 type Runtime = { context: AudioContext; mixer: ReturnType<typeof createEngineMixer> };
 
 export function useEngineSounds(muted: boolean) {
@@ -17,26 +16,23 @@ export function useEngineSounds(muted: boolean) {
     if (!Context) return;
     const context = new Context();
     const buffers = new Map<string, AudioBuffer>();
-    const players = Array.from({ length: 4 }, () => createWebEnginePlayer(context, buffers));
-    const mixer = createEngineMixer(players, null);
+    const makeLayer = () => createWebEnginePlayer(context, buffers);
+    const players = Array.from({ length: 4 }, () => ({ coast: makeLayer(), power: makeLayer() }));
+    const mixer = createEngineMixer(players, null, sounds.engineVolume);
     const instance = { context, mixer }; runtime.current = instance;
     mixer.update(currentFrame.current);
     if (unlocked.current) mixer.unlock();
     mixer.setMuted(mutedRef.current);
     const abort = new AbortController();
     let mounted = true;
-    const sources = {
-      jeep: { uri: Asset.fromModule(modules.jeep).uri },
-      crawler: { uri: Asset.fromModule(modules.crawler).uri },
-      rally: { uri: Asset.fromModule(modules.rally).uri },
-      gt3: { uri: Asset.fromModule(modules.gt3).uri },
-    };
-    void Promise.all(Object.values(sources).map(async source => {
-      const response = await fetch(source.uri, { signal: abort.signal });
+    void loadEngineBank(sounds.engines, async id => {
+      const { uri } = Asset.fromModule(id);
+      const response = await fetch(uri, { signal: abort.signal });
       if (!response.ok) throw new Error(`Não foi possível carregar o motor (${response.status}).`);
       const decoded = await context.decodeAudioData(await response.arrayBuffer());
-      if (mounted) buffers.set(source.uri, decoded);
-    })).then(() => { if (mounted) mixer.setSources(sources); })
+      if (mounted) buffers.set(uri, decoded);
+      return { uri };
+    }).then(sources => { if (mounted) mixer.setSources(sources); })
       .catch(error => { if (mounted) console.warn('Não foi possível preparar o som dos motores.', error); });
     const timer = setInterval(() => mixer.tick(), ENGINE_TICK_MS);
     const resume = () => { if (unlocked.current && !document.hidden && context.state === 'suspended') void context.resume().catch(() => {}); };
@@ -44,7 +40,7 @@ export function useEngineSounds(muted: boolean) {
     return () => {
       mounted = false; abort.abort(); clearInterval(timer); window.removeEventListener('focus', resume);
       if (runtime.current === instance) runtime.current = null;
-      mixer.dispose(); players.forEach(player => player.dispose()); void context.close().catch(() => {});
+      mixer.dispose(); players.forEach(({ coast, power }) => { coast.dispose(); power.dispose(); }); void context.close().catch(() => {});
     };
   }, []);
   const updateSound = useCallback((frame: EngineAudioFrame) => { currentFrame.current = frame; runtime.current?.mixer.update(frame); }, []);

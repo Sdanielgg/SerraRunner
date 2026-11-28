@@ -20,7 +20,7 @@ export const vehicles: Record<VehicleId, VehicleSpec> = {
     wheelRadius: 0.46, wheelWidth: 0.32, track: 0.96,
     suspensionRest: 0.34, suspensionTravel: 0.23, suspensionStiffness: 30,
     grip: 3.8, rollInfluence: 0.08, steering: 0.46,
-    high: { engineForce: 1850, forwardLimit: 23, reverseLimit: 8 },
+    high: { engineForce: 1850, forwardLimit: 38, reverseLimit: 8 },
     low: { engineForce: 3000, forwardLimit: 9, reverseLimit: 4 },
   },
   crawler: {
@@ -31,7 +31,7 @@ export const vehicles: Record<VehicleId, VehicleSpec> = {
     wheelRadius: 0.66, wheelWidth: 0.44, track: 1.14,
     suspensionRest: 0.48, suspensionTravel: 0.36, suspensionStiffness: 28,
     grip: 4.4, rollInfluence: 0.13, steering: 0.42,
-    high: { engineForce: 2200, forwardLimit: 16, reverseLimit: 6 },
+    high: { engineForce: 2200, forwardLimit: 26, reverseLimit: 6 },
     low: { engineForce: 3600, forwardLimit: 6, reverseLimit: 3 },
   },
   rally: {
@@ -42,7 +42,7 @@ export const vehicles: Record<VehicleId, VehicleSpec> = {
     wheelRadius: 0.34, wheelWidth: 0.28, track: 1.02,
     suspensionRest: 0.16, suspensionTravel: 0.12, suspensionStiffness: 42,
     grip: 4.2, rollInfluence: 0.05, steering: 0.43,
-    high: { engineForce: 2100, forwardLimit: 34, reverseLimit: 10 },
+    high: { engineForce: 2100, forwardLimit: 55, reverseLimit: 10 },
     low: { engineForce: 2800, forwardLimit: 12, reverseLimit: 5 },
   },
   gt3: {
@@ -54,7 +54,7 @@ export const vehicles: Record<VehicleId, VehicleSpec> = {
     suspensionRest: 0.10, suspensionTravel: 0.08, suspensionStiffness: 60,
     grip: 5.8, rollInfluence: 0.025, steering: 0.48,
     bellyDepth: 0.32, bumperDepth: 0.28, brakeForce: 30, downforceCoefficient: 1.8,
-    high: { engineForce: 2800, forwardLimit: 50, reverseLimit: 9 },
+    high: { engineForce: 2800, forwardLimit: 75, reverseLimit: 9 },
     low: { engineForce: 3400, forwardLimit: 14, reverseLimit: 5 },
   },
 };

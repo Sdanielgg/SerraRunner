@@ -55,8 +55,12 @@ assert(coast.speed > 10 && car.chassis.position.distanceTo(rollingStart) > 3, 'V
 car.vehicle.wheelInfos.forEach((wheel, i) => {
   assert(Math.abs(wheel.rotation - wheelAngles[i]) > 1, 'Each wheel keeps rolling without throttle');
 });
-const brake = simulate(car, 2, { brake: true });
-assert(brake.speed < 10, 'Brake stops forward movement');
+let stoppedMoving = false;
+for (let i = 0; i < 120; i++) {
+  const brake = car.step(1 / 60, { ...emptyControls(), brake: true });
+  if (brake.speed < 5) stoppedMoving = true;
+}
+assert(stoppedMoving, 'Brake stops forward movement before engaging reverse');
 const brakeReverse = simulate(car, 2, { brake: true });
 assert(brakeReverse.reverse && brakeReverse.speed > 5, 'Holding brake past the stop makes the vehicle reverse');
 const reverse = simulate(car, 3, { reverse: true });
@@ -95,6 +99,22 @@ highCar.vehicle.wheelInfos.forEach(wheel => {
 const resumed = simulate(highCar, 0.5, { throttle: true }, 'high');
 assert(resumed.speed > beforeShift * 3.6, 'Switching back to High restores acceleration');
 console.log('Gearing checks passed: Low launch torque, forward/reverse limits, High speed, smooth range changes.');
+
+const cornerCar = createPhysics();
+simulate(cornerCar, 2);
+cornerCar.chassis.quaternion.setFromEuler(0, 0, 0);
+cornerCar.chassis.velocity.set(0, 0, -8);
+for (let i = 0; i < 60; i++) cornerCar.applyControls(1 / 60, { ...emptyControls(), throttle: true }, 'high');
+const straightForce = Math.abs(cornerCar.vehicle.wheelInfos[0].engineForce);
+for (let i = 0; i < 60; i++) cornerCar.applyControls(1 / 60, { ...emptyControls(), throttle: true, left: true }, 'high');
+const cornerForce = Math.abs(cornerCar.vehicle.wheelInfos[0].engineForce);
+assert(cornerForce < straightForce * 0.75 && cornerForce > straightForce * 0.6, 'Steering at speed progressively reduces available drive');
+for (let i = 0; i < 60; i++) cornerCar.applyControls(1 / 60, { ...emptyControls(), throttle: true }, 'high');
+assert(Math.abs(cornerCar.vehicle.wheelInfos[0].engineForce) > straightForce * 0.99, 'Drive recovers after straightening the wheels');
+cornerCar.vehicle.wheelInfos.forEach(wheel => { wheel.isInContact = false; });
+for (let i = 0; i < 60; i++) cornerCar.applyControls(1 / 60, { ...emptyControls(), throttle: true, left: true }, 'high');
+assert.equal(Math.abs(cornerCar.vehicle.wheelInfos[0].engineForce), straightForce, 'Steering in the air does not reduce engine force');
+cornerCar.dispose();
 
 const { Vec3, RaycastResult } = require('cannon-es');
 const { terrainHeightAt } = loadGameModule('terrain');
@@ -138,7 +158,7 @@ orbit.begin(3, 0, 0); orbit.end(3); orbit.move(3, 100, 100);
 assert.deepEqual(orbit.offset(13), cancelledView, 'Releasing the finger stops the drag');
 console.log('Camera checks passed: orbit drag, independent fingers, distance, pitch limits, cancel/release.');
 
-const { vehicleList, groundClearance } = loadGameModule('vehicles');
+const { vehicles, vehicleList, groundClearance } = loadGameModule('vehicles');
 const { createJeep } = loadGameModule('jeep');
 const THREE = require('three');
 const measuredVehicles = {};
@@ -149,7 +169,7 @@ for (const spec of vehicleList) {
   const clearance = testCar.chassis.position.y - (spec.bellyDepth ?? 0.18) * spec.heightScale;
   assert(Math.abs(clearance - groundClearance(spec)) < 0.06, `${spec.name}: garage clearance matches the settled physics`);
   const topSpeed = simulate(testCar, 6, { throttle: true }).speed;
-  assert(Math.abs(topSpeed - spec.high.forwardLimit * 3.6) < 2, `${spec.name}: reaches its own High speed limit`);
+  assert(topSpeed < spec.high.forwardLimit * 3.6 * 0.85, `${spec.name}: cannot reach maximum speed after six seconds`);
   const stopped = simulate(testCar, 1, { brake: true });
   assert(stopped.speed < topSpeed - 5, `${spec.name}: brakes reduce forward movement`);
   testCar.reset(); simulate(testCar, 2);
@@ -171,18 +191,39 @@ for (const spec of vehicleList) {
 }
 assert(measuredVehicles.crawler.clearance > measuredVehicles.jeep.clearance + 0.2, 'Crawler has meaningfully more ground clearance');
 assert(measuredVehicles.jeep.clearance > measuredVehicles.rally.clearance + 0.2, 'Rally sacrifices ground clearance');
-assert(measuredVehicles.rally.topSpeed > measuredVehicles.jeep.topSpeed + 25, 'Rally is meaningfully faster');
-assert(measuredVehicles.jeep.topSpeed > measuredVehicles.crawler.topSpeed + 20, 'Crawler sacrifices top speed');
-assert(measuredVehicles.gt3.topSpeed > measuredVehicles.rally.topSpeed + 40, 'GT3 has a distinct circuit top speed');
+assert(vehicles.rally.high.forwardLimit > vehicles.jeep.high.forwardLimit + 7, 'Rally is meaningfully faster');
+assert(vehicles.jeep.high.forwardLimit > vehicles.crawler.high.forwardLimit + 7, 'Crawler sacrifices top speed');
+assert(vehicles.gt3.high.forwardLimit > vehicles.rally.high.forwardLimit + 10, 'GT3 has a distinct circuit top speed');
 assert(measuredVehicles.gt3.clearance < measuredVehicles.rally.clearance - 0.1, 'GT3 trades ground clearance for its circuit setup');
 console.log('Vehicle comparison:', measuredVehicles);
 console.log('Vehicle checks passed: distinct clearance/speed, brakes, Low/High, trail spawns, visual wheel sizes.');
+
+for (const spec of vehicleList) {
+  const straight = createPhysics(spec.id);
+  straight.reset({ x: 600, y: 2, z: 0, yaw: 0 });
+  simulate(straight, 3);
+  const thresholds = [0.32, 0.56, 0.8]; const times = [];
+  let speedAtTen = 0; let reachedMaximum = false;
+  for (let tick = 1; tick <= 50 * 60; tick++) {
+    const { speed } = straight.step(1 / 60, { ...emptyControls(), throttle: true }, 'high');
+    const fraction = speed / (spec.high.forwardLimit * 3.6);
+    while (times.length < thresholds.length && fraction >= thresholds[times.length]) times.push(tick / 60);
+    if (tick === 10 * 60) speedAtTen = fraction;
+    if (fraction >= 0.995) { reachedMaximum = true; break; }
+  }
+  assert(speedAtTen > 0 && speedAtTen < 0.96, `${spec.name}: maximum needs more than ten seconds in a straight line`);
+  assert(reachedMaximum, `${spec.name}: the configured maximum is reachable on the enlarged flat area`);
+  assert(straight.chassis.position.z < -300, `${spec.name}: maximum requires a long straight`);
+  assert.equal(times.length, 3, `${spec.name}: acceleration passes all audible gear thresholds`);
+  assert(times[1] - times[0] > 1.5 && times[2] - times[1] > 1.5, `${spec.name}: gear thresholds are separated in time`);
+  straight.dispose();
+}
 
 let gt3Reference;
 for (const fps of [30, 60, 120, 144]) {
   const gt3 = createPhysics('gt3'); simulate(gt3, 3);
   const restingHeight = gt3.chassis.position.y;
-  const endTick = gt3.world.stepnumber + 180;
+  const endTick = gt3.world.stepnumber + 300;
   while (gt3.world.stepnumber < endTick) gt3.step(1 / fps, { ...emptyControls(), throttle: true });
   assert(gt3.chassis.position.y < restingHeight - 0.004, 'GT3 downforce loads the suspension as speed increases');
   if (!gt3Reference) gt3Reference = { position: gt3.chassis.position.clone(), velocity: gt3.chassis.velocity.clone() };

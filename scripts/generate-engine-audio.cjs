@@ -7,7 +7,14 @@ const { Buffer } = require('node:buffer');
 // of cycles. Long local clips avoid frequent queue transitions on mobile.
 const sampleRate = 22050;
 const frames = sampleRate * 16;
-const profiles = { jeep: { pulse: 40, roughness: 0.15 }, crawler: { pulse: 30, roughness: 0.24 }, rally: { pulse: 55, roughness: 0.1 }, gt3: { pulse: 70, roughness: 0.12 } };
+// Exhaust pulse frequency, harmonic balance and mechanical noise give each
+// engine a distinct loop. The mixer changes the loop's pitch as revs rise.
+const profiles = {
+  jeep: { pulse: 40, grit: 0.24, resonance: 3, sharpness: 1.22 },
+  crawler: { pulse: 30, grit: 0.32, resonance: 2, sharpness: 1.35 },
+  rally: { pulse: 55, grit: 0.17, resonance: 4, sharpness: 1.04 },
+  gt3: { pulse: 70, grit: 0.13, resonance: 5, sharpness: 0.98 },
+};
 const directory = path.resolve(__dirname, '../assets/audio');
 fs.mkdirSync(directory, { recursive: true });
 function writeClip(filename, samples, peak) {
@@ -21,18 +28,29 @@ function writeClip(filename, samples, peak) {
 }
 for (const [id, profile] of Object.entries(profiles)) {
   const samples = new Float64Array(frames);
+  const weights = Array.from({ length: 18 }, (_, index) => {
+    const harmonic = index + 1;
+    return (1 + 1.3 * Math.exp(-(((harmonic - profile.resonance) / 1.5) ** 2))) / harmonic ** profile.sharpness;
+  });
   let peak = 0;
   for (let frame = 0; frame < frames; frame++) {
     const time = frame / sampleRate;
     const cycle = Math.PI * 2 * profile.pulse * time;
     let exhaust = 0;
-    for (let harmonic = 1; harmonic <= 14; harmonic++) exhaust += Math.sin(cycle * harmonic + harmonic * 0.21) / harmonic ** 1.25;
+    for (let harmonic = 1; harmonic <= 18; harmonic++) {
+      exhaust += weights[harmonic - 1] * Math.sin(cycle * harmonic + 0.08 * harmonic * harmonic);
+    }
     let mechanical = 0;
-    for (let partial = 0; partial < 12; partial++) mechanical += Math.sin(Math.PI * 2 * (237 + partial * 97) * time + partial * 1.7) / 12;
-    const value = exhaust * (1 + 0.025 * Math.sin(Math.PI * 2 * time)) + profile.roughness * mechanical;
+    for (let partial = 0; partial < 10; partial++) mechanical += Math.sin(Math.PI * 2 * (193 + partial * 79) * time + partial * 1.7) / 10;
+    // Integer-frequency modulation and partials preserve the loop boundary.
+    const value = Math.tanh(exhaust * 0.72) * (1 + 0.025 * Math.sin(Math.PI * 2 * time)) + profile.grit * mechanical;
     samples[frame] = value; peak = Math.max(peak, Math.abs(value));
   }
   writeClip(`engine-${id}.wav`, samples, peak);
+}
+if (process.argv.includes('--engines-only')) {
+  console.log(`Generated engine loops: ${Object.keys(profiles).join(', ')}.`);
+  process.exit(0);
 }
 const horn = new Float64Array(frames); let hornPeak = 0;
 for (let i = 0; i < frames; i++) {

@@ -1,32 +1,33 @@
 import { setAudioModeAsync, useAudioPlayer } from 'expo-audio';
 import { Asset } from 'expo-asset';
 import { useCallback, useEffect, useMemo } from 'react';
-import { createEngineMixer, ENGINE_TICK_MS, type EngineAudioFrame } from '@/game/engine-audio';
+import { createEngineMixer, ENGINE_TICK_MS, loadEngineBank, type EngineAudioFrame } from '@/game/engine-audio';
 import { sounds } from '../../assets/audio/sounds';
 
-const sources = sounds.engines;
 const playerOptions = { updateInterval: 1000, preferredForwardBufferDuration: 16, allowsExternalPlayback: false };
 
+function useEnginePlayers() {
+  const coast = useAudioPlayer(null, playerOptions);
+  const power = useAudioPlayer(null, playerOptions);
+  return useMemo(() => ({ coast, power }), [coast, power]);
+}
+
 export function useEngineSounds(muted: boolean) {
-  const own = useAudioPlayer(null, playerOptions);
-  const remoteA = useAudioPlayer(null, playerOptions);
-  const remoteB = useAudioPlayer(null, playerOptions);
-  const remoteC = useAudioPlayer(null, playerOptions);
-  const mixer = useMemo(() => createEngineMixer([own, remoteA, remoteB, remoteC], null), [own, remoteA, remoteB, remoteC]);
+  const own = useEnginePlayers();
+  const remoteA = useEnginePlayers();
+  const remoteB = useEnginePlayers();
+  const remoteC = useEnginePlayers();
+  const mixer = useMemo(() => createEngineMixer([own, remoteA, remoteB, remoteC], null, sounds.engineVolume), [own, remoteA, remoteB, remoteC]);
   useEffect(() => { mixer.setMuted(muted); }, [mixer, muted]);
   useEffect(() => {
     let mounted = true;
     void Promise.all([
-      Asset.loadAsync([sources.jeep, sources.crawler, sources.rally, sources.gt3]),
+      loadEngineBank(sounds.engines, async id => {
+        const asset = await Asset.fromModule(id).downloadAsync();
+        return { uri: asset.localUri ?? asset.uri };
+      }),
       setAudioModeAsync({ playsInSilentMode: true, allowsRecording: false, shouldPlayInBackground: false, interruptionMode: 'mixWithOthers' }),
-    ]).then(([assets]) => {
-      if (mounted) mixer.setSources({
-        jeep: { uri: assets[0].localUri ?? assets[0].uri },
-        crawler: { uri: assets[1].localUri ?? assets[1].uri },
-        rally: { uri: assets[2].localUri ?? assets[2].uri },
-        gt3: { uri: assets[3].localUri ?? assets[3].uri },
-      });
-    })
+    ]).then(([sources]) => { if (mounted) mixer.setSources(sources); })
       .catch(error => { if (mounted) console.warn('Não foi possível configurar o som dos motores.', error); });
     const timer = setInterval(() => mixer.tick(), ENGINE_TICK_MS);
     return () => { mounted = false; clearInterval(timer); mixer.dispose(); };
